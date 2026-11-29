@@ -132,8 +132,7 @@ def run_client(server_ip, port):
         client.settimeout(10)
         client.connect((server_ip, port))
         print("Connected to server:", server_ip)
-        send_message(client, REQUEST, {"command": "GET_NETWORK"})
-        message_type, network, size = receive_message(client, (RESPONSE, ERROR))
+        send_message(client, REQUEST, {"command": "GET_NETWORK"})        message_type, network, size = receive_message(client, (RESPONSE, ERROR))
         print("JSON bytes received:", size)
         if message_type == ERROR:
             raise ValueError("Server error: " + str(network.get("error")))
