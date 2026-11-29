@@ -1,0 +1,50 @@
+{
+    "hostname": "evan-virtualbox",
+    "interfaces": [
+        {
+            "name": "lo",
+            "mtu": 65536,
+            "mac": "00:00:00:00:00:00",
+            "state": "UNKNOWN",
+            "flags": [
+                "LOOPBACK",
+                "UP",
+                "LOWER_UP"
+            ],
+            "ip_addresses": [
+                "127.0.0.1",
+                "::1"
+            ]
+        },
+        {
+            "name": "enp0s3",
+            "mtu": 1500,
+            "mac": "08:00:27:97:97:7b",
+            "state": "UP",
+            "flags": [
+                "BROADCAST",
+                "MULTICAST",
+                "UP",
+                "LOWER_UP"
+            ],
+            "ip_addresses": [
+                "10.0.2.15",
+                "fd17:625c:f037:2:affd:776c:f3b8:c125",
+                "fd17:625c:f037:2:a27:3bac:a08f:ea08",
+                "fe80::8715:b071:f4a7:15b0"
+            ]
+        }
+    ],
+    "routes": [
+        {
+            "destination": "default",
+            "gateway": "10.0.2.2",
+            "interface": "enp0s3"
+        },
+        {
+            "destination": "10.0.2.0/24",
+            "gateway": null,
+            "interface": "enp0s3"
+        }
+    ]
+}
