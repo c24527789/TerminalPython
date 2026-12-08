@@ -1,179 +1,473 @@
-import argparse
-import socket
-import json
-import struct
-import subprocess
-import ipaddress
+# Import the required Python libraries
 
+import argparse       # Handles command-line arguments
+import socket         # Creates TCP client and server connections
+import json           # Converts dictionaries to and from JSON
+import struct         # Packs and unpacks binary headers
+import subprocess     # Handles errors from Linux commands
+import ipaddress      # Validates IP addresses
+
+# Import existing functions from Part 1 of the project
 from localNetwork import collect_network, display_network, save_json
 
-# Protocol: 4-byte magic, 1-byte type, 4-byte JSON length (big-endian).
-# Maximum JSON payload: 1 MiB. One request and response per connection.
+# Identifies messages belonging to our application protocol
 MAGIC = b"NET1"
+
+# Defines the structure of the binary header:
+# !  = Network byte order (big-endian)
+# 4s = 4-byte string containing the magic identifier
+# B  = 1-byte unsigned integer containing the message type
+# I  = 4-byte unsigned integer containing the payload length
 HEADER_FORMAT = "!4sBI"
+
+# Calculates the total header size, which is 9 bytes
 HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
+
+# Maximum permitted JSON payload size (1 MiB)
 MAX_SIZE = 1024 * 1024
-REQUEST, RESPONSE, ERROR = 1, 2, 3
+
+# Message types used by the application protocol
+REQUEST = 1
+RESPONSE = 2
+ERROR = 3
 
 
-# Receive exactly the requested number of bytes.
 def recv_exact(connection, size):
+
+    # Create an empty byte string to store received data
     data = b""
+
+    # TCP may deliver a message in multiple smaller pieces.
+    # Continue receiving until all expected bytes arrive.
     while len(data) < size:
+
+        # Receive up to 4096 bytes without exceeding
+        # the remaining number of bytes required
         chunk = connection.recv(min(4096, size - len(data)))
+
+        # An empty byte string means the connection closed
+        # before the complete message was received
         if not chunk:
             raise ConnectionError("Incomplete message")
+
+        # Add the received bytes to the existing data
         data += chunk
+
+    # Return the complete byte string
     return data
 
-
-# Convert a dictionary to JSON and send it with a binary header.
 def send_message(connection, message_type, data):
+
+    # Check that the message type belongs to our protocol
     if message_type not in (REQUEST, RESPONSE, ERROR):
         raise ValueError("Unsupported message type")
-    
+
+    # Convert the Python dictionary into a JSON string
+    # and then encode it into UTF-8 bytes for transmission.
+    # allow_nan=False prevents invalid JSON numbers.
     payload = json.dumps(data, allow_nan=False).encode("utf-8")
+
+    # Check that the payload is not empty or too large
     if not 0 < len(payload) <= MAX_SIZE:
         raise ValueError("Invalid payload length")
-    header = struct.pack(HEADER_FORMAT, MAGIC, message_type, len(payload))
+
+    # Create the 9-byte binary header containing:
+    # Magic identifier, message type and payload length
+    header = struct.pack(
+        HEADER_FORMAT,
+        MAGIC,
+        message_type,
+        len(payload)
+    )
+
+    # Send the header followed by the JSON payload.
+    # sendall() attempts to transmit every byte.
     connection.sendall(header + payload)
+
+    # Return the number of JSON bytes transmitted
     return len(payload)
 
-
-# Reject non-standard JSON constants such as NaN and Infinity.
 def invalid_json_number(value):
+
+    # Reject non-standard JSON values such as
+    # NaN, Infinity and -Infinity
     raise ValueError("Invalid JSON number: " + value)
 
-
-# Receive the header, validate it, then read and decode the JSON body.
 def receive_message(connection, allowed_types):
+
+    # Receive the complete 9-byte binary header first
     header = recv_exact(connection, HEADER_SIZE)
-    magic, message_type, length = struct.unpack(HEADER_FORMAT, header)
+
+    # Unpack the binary header into individual values
+    magic, message_type, length = struct.unpack(
+        HEADER_FORMAT, header
+    )
+
+    # Check that the message belongs to our protocol
     if magic != MAGIC:
         raise ValueError("Invalid header")
+
+    # Check that the received message type is expected
     if message_type not in allowed_types:
         raise ValueError("Unsupported message type")
+
+    # Check that the payload length is within the allowed limit
     if not 0 < length <= MAX_SIZE:
         raise ValueError("Invalid payload length")
+
+    # Receive the exact number of bytes specified in the header
     payload = recv_exact(connection, length)
-    data = json.loads(payload.decode("utf-8"), parse_constant=invalid_json_number)
+
+    # Decode the UTF-8 bytes and convert the JSON
+    # string back into a Python object
+    data = json.loads(
+        payload.decode("utf-8"),
+        parse_constant=invalid_json_number
+    )
+
+    # Ensure that the received JSON contains an object
+    # represented by a Python dictionary
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object")
+
+    # Return the message type, dictionary and payload length
     return message_type, data, length
 
 
-# Check the fields and data types expected by localNetwork.py.
 def validate_network(network):
+
+    # Ensure the network information is a dictionary
     if not isinstance(network, dict):
         raise ValueError("Invalid network data")
+
+    # Check that the hostname exists and is a non-empty string
     if not isinstance(network.get("hostname"), str) or not network["hostname"]:
         raise ValueError("Invalid hostname")
-    if not isinstance(network.get("interfaces"), list) or not isinstance(network.get("routes"), list):
-        raise ValueError("Invalid interfaces or routes")
 
+    # Check that interfaces and routes are stored as lists
+    if not isinstance(network.get("interfaces"), list):
+        raise ValueError("Invalid interfaces")
+
+    if not isinstance(network.get("routes"), list):
+        raise ValueError("Invalid routes")
+
+    # Validate each network interface individually
     for interface in network["interfaces"]:
-        fields = ("name", "mtu", "mac", "state", "flags", "ip_addresses")
+
+        # Required fields for every network interface
+        fields = (
+            "name", "mtu", "mac",
+            "state", "flags", "ip_addresses"
+        )
+
+        # Check that the interface is a dictionary
+        # and contains all required fields
         if not isinstance(interface, dict) or not all(k in interface for k in fields):
             raise ValueError("Missing interface fields")
+
+        # Validate the interface name
         if not isinstance(interface["name"], str) or not interface["name"]:
             raise ValueError("Invalid interface name")
+
+        # MTU must be a positive integer.
+        # MTU is the Maximum Transmission Unit.
         if type(interface["mtu"]) is not int or interface["mtu"] <= 0:
             raise ValueError("Invalid MTU")
+
+        # MAC address and interface state must be
+        # strings or None if information is unavailable
         for key in ("mac", "state"):
+
             if interface[key] is not None and not isinstance(interface[key], str):
                 raise ValueError("Invalid " + key)
+
+        # Flags and IP addresses must be lists of strings
         for key in ("flags", "ip_addresses"):
-            if not isinstance(interface[key], list) or not all(isinstance(v, str) for v in interface[key]):
+
+            if not isinstance(interface[key], list):
                 raise ValueError("Invalid " + key)
+
+            if not all(isinstance(v, str) for v in interface[key]):
+                raise ValueError("Invalid " + key)
+
+        # Check that every IP address is a valid IPv4
+        # or IPv6 address
         for address in interface["ip_addresses"]:
             ipaddress.ip_address(address)
 
+    # Validate each routing table entry
     for route in network["routes"]:
-        if not isinstance(route, dict) or not all(k in route for k in ("destination", "gateway", "interface")):
+
+        # Check that all required routing fields exist
+        if not isinstance(route, dict) or not all(
+            k in route for k in ("destination", "gateway", "interface")
+        ):
             raise ValueError("Missing route fields")
+
+        # The route destination must be a string
         if not isinstance(route["destination"], str):
             raise ValueError("Invalid destination")
+
+        # Gateway and interface must be strings or None
         for key in ("gateway", "interface"):
+
             if route[key] is not None and not isinstance(route[key], str):
                 raise ValueError("Invalid " + key)
 
 
-# Server: accept one client, collect network data and send a response.
+
 def run_server(port):
+
+    # Create an IPv4 TCP socket
+    # AF_INET = IPv4
+    # SOCK_STREAM = TCP
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+
+        # Allow the port to be reused after restarting the server
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+        # Bind the server to all available IPv4 network interfaces
+        # using the specified port number
         server.bind(("0.0.0.0", port))
-        server.listen(1)
+
+        # Put the socket into listening mode
+        # Allow up to 5 pending connections as requested backlog
+        server.listen(5)
+
         print("Server listening on port:", port)
-        connection, address = server.accept()
-        with connection:
-            connection.settimeout(10)
-            print("Client connected:", address)
-            try:
-                _, request, _ = receive_message(connection, (REQUEST,))
-                if request != {"command": "GET_NETWORK"}:
-                    raise ValueError("Invalid request")
-                network = collect_network()
-                validate_network(network)
-                print("JSON bytes sent:", send_message(connection, RESPONSE, network))
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                # Try to report errors to the client before closing.
+        print("Press Ctrl+C to stop the server")
+
+        # Continuously accept new client connections
+        # without requiring the server to restart
+        while True:
+
+            print("\nWaiting for a client...")
+
+            # Wait for an incoming client connection
+            # connection = socket used to communicate with client
+            # address = client's IP address and port
+            connection, address = server.accept()
+
+            # Automatically close the client connection
+            # when communication has finished
+            with connection:
+
+                # Prevent the server waiting indefinitely
+                # for an unresponsive client socket
+                connection.settimeout(10)
+
+                print("Client connected:", address)
+
                 try:
-                    send_message(connection, ERROR, {"error": str(error)})
-                except (OSError, ValueError):
-                    pass
-                raise
-    # TODO: Accept multiple clients without restarting.
+
+                    # Receive and validate the client request.
+                    # Only REQUEST messages are permitted here.
+                    _, request, _ = receive_message(
+                        connection, (REQUEST,)
+                    )
+
+                    # Check that the client requested network information
+                    if request != {"command": "GET_NETWORK"}:
+                        raise ValueError("Invalid request")
+
+                    print("Network information requested")
+
+                    # Collect local network information using Part 1
+                    network = collect_network()
+
+                    # Validate the information before transmission
+                    validate_network(network)
+
+                    # Send the collected information to the client
+                    size = send_message(
+                        connection, RESPONSE, network
+                    )
+
+                    print("JSON bytes sent:", size)
+                    print("Response sent successfully")
+
+                except (
+                    OSError,
+                    ValueError,
+                    RuntimeError,
+                    subprocess.SubprocessError
+                ) as error:
+
+                    # Display the error on the server
+                    print("Client error:", error)
+
+                    try:
+
+                        # Attempt to notify the client of the error
+                        send_message(
+                            connection,
+                            ERROR,
+                            {"error": str(error)}
+                        )
+
+                    except (OSError, ValueError):
+
+                        # The client may have already disconnected
+                        print("Unable to send error message")
+
+            # The current connection is now closed,
+            # but the main server socket remains open
+            print("Client disconnected")
 
 
-# Client: request network information and validate the response.
 def run_client(server_ip, port):
+
+    # Create an IPv4 TCP client socket
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+
+        # Set a 10-second timeout for blocking socket operations
         client.settimeout(10)
+
+        # Establish a TCP connection with the server
         client.connect((server_ip, port))
+
         print("Connected to server:", server_ip)
-        send_message(client, REQUEST, {"command": "GET_NETWORK"})        message_type, network, size = receive_message(client, (RESPONSE, ERROR))
+
+        # Send a request asking for network information
+        send_message(
+            client,
+            REQUEST,
+            {"command": "GET_NETWORK"}
+        )
+
+        print("Network information requested")
+
+        # Receive the server response.
+        # The server may return a RESPONSE or ERROR message.
+        message_type, network, size = receive_message(
+            client, (RESPONSE, ERROR)
+        )
+
         print("JSON bytes received:", size)
+
+        # Check whether the server returned an error
         if message_type == ERROR:
-            raise ValueError("Server error: " + str(network.get("error")))
+            raise ValueError(
+                "Server error: " + str(network.get("error"))
+            )
+
+        # Validate all received network information
         validate_network(network)
+
         print("Reception and validation successful")
-        # TODO: Display network information using display_network().
-        # TODO: Save network information using save_json().
+
+        # Display the received network information
+        # using the function imported from Part 1
+        print("\nRemote Network Information")
+        print("--------------------------")
+
+        display_network(network)
+
+        # Save the received network information to a JSON file
+        # using the function imported from Part 1
+        save_json(network, "remote_network.json")
+
+        print("\nNetwork monitoring completed successfully")
 
 
-# Read and validate arguments, then select server or client mode.
 def main():
-    parser = argparse.ArgumentParser(description="Remote Network Monitor")
+
+    # Create a command-line argument parser
+    parser = argparse.ArgumentParser(
+        description="Remote Network Monitor"
+    )
+
+    # Create a mutually exclusive group.
+    # The user must select either server or client mode,
+    # but cannot select both at the same time.
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("-r", action="store_true", help="Server mode")
-    mode.add_argument("-t", action="store_true", help="Client mode")
-    parser.add_argument("-p", type=int, default=7777, help="TCP port")
-    parser.add_argument("-ip", help="Server IPv4 address")
+
+    # -r activates receiver/server mode
+    mode.add_argument(
+        "-r",
+        action="store_true",
+        help="Server mode"
+    )
+
+    # -t activates transmitter/client mode
+    mode.add_argument(
+        "-t",
+        action="store_true",
+        help="Client mode"
+    )
+
+    # Allow the user to specify a TCP port.
+    # Default port is 7777.
+    parser.add_argument(
+        "-p",
+        type=int,
+        default=7777,
+        help="TCP port"
+    )
+
+    # Allow the user to specify the server IPv4 address
+    parser.add_argument(
+        "-ip",
+        help="Server IPv4 address"
+    )
+
+    # Read the arguments entered by the user
     args = parser.parse_args()
+
+    # Check that the port is within the valid range
     if not 1 <= args.p <= 65535:
         parser.error("Invalid port number")
+
+    # Prevent the server IP argument being used in server mode
     if args.r and args.ip is not None:
         parser.error("-ip can only be used in client mode")
+
+    # Use the supplied IP address or default to localhost
     server_ip = args.ip if args.ip is not None else "127.0.0.1"
+
+    # Validate the server IPv4 address
     try:
         ipaddress.IPv4Address(server_ip)
+
     except ValueError:
         parser.error("Invalid IPv4 address")
+
     try:
+
+        # Start the server if -r was selected
         if args.r:
             run_server(args.p)
+
+        # Otherwise, start the client
         else:
             run_client(server_ip, args.p)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+
+    # Handle application, connection and validation errors
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        subprocess.SubprocessError
+    ) as error:
+
         print("Error:", error)
+
         if args.t:
-            print("Reception or validation failed")
+            print("Client operation failed")
+
+        # Exit code 1 indicates an unsuccessful operation
         return 1
+
+    # Allow the user to stop the application using Ctrl+C
     except KeyboardInterrupt:
+
         print("\nApplication stopped")
+
+    # Exit code 0 indicates successful execution
     return 0
 
 
+# Only execute main() if this file is run directly.
+# Do not execute main() if the file is imported elsewhere.
 if __name__ == "__main__":
     raise SystemExit(main())
